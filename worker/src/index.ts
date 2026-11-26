@@ -7,6 +7,7 @@ import {
   STATS,
   USER_MODE,
   buildRuntimeConfig,
+  getIsolateUptimeMs,
   logEvent,
   resolveProfileConfig
 } from "./config";
@@ -60,20 +61,27 @@ async function matchBridgeCapability(
   if (!provided || provided.length !== 32) return null;
   const ctx = te.encode(`tdesktop-web-proxy-bridge-v1\n${host}`);
 
-  if (await crypto.subtle.verify("HMAC", cfg.masterBridgeKey, provided, ctx)) {
-    return { mode: PORT_MODE_BASE, userSlot: 0 };
+  for (const key of cfg.masterBridgeKeys) {
+    if (await crypto.subtle.verify("HMAC", key, provided, ctx)) {
+      return { mode: PORT_MODE_BASE, userSlot: 0 };
+    }
   }
 
   for (const prof of OPERATOR_PROFILES) {
     const entry = cfg.profileSecrets[prof.id];
-    if (entry && (await crypto.subtle.verify("HMAC", entry.key, provided, ctx))) {
-      return { mode: prof.mode, userSlot: 0 };
+    if (!entry) continue;
+    for (const key of entry.keys) {
+      if (await crypto.subtle.verify("HMAC", key, provided, ctx)) {
+        return { mode: prof.mode, userSlot: 0 };
+      }
     }
   }
 
   for (const [slot, user] of cfg.userKeys.entries()) {
-    if (await crypto.subtle.verify("HMAC", user.key, provided, ctx)) {
-      return { mode: USER_MODE, userSlot: slot };
+    for (const key of user.keys) {
+      if (await crypto.subtle.verify("HMAC", key, provided, ctx)) {
+        return { mode: USER_MODE, userSlot: slot };
+      }
     }
   }
 
@@ -292,6 +300,7 @@ async function handleHttpsCarrier(
 }
 
 async function route(request: Request, env: Env): Promise<Response> {
+  getIsolateUptimeMs();
   STATS.requests++;
   const url = new URL(request.url);
   const host = url.hostname.toLowerCase();

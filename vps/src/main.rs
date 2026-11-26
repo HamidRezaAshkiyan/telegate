@@ -55,6 +55,16 @@ fn extract_host(cfg: &AppConfig, headers: &HeaderMap) -> String {
         .to_ascii_lowercase()
 }
 
+fn verify_bridge_secret(secret16: &[u8; 16], msg: &[u8], provided: &[u8]) -> bool {
+    if verify_hmac(secret16, msg, provided) {
+        return true;
+    }
+    let mut dd_secret = [0u8; 17];
+    dd_secret[0] = 0xdd;
+    dd_secret[1..17].copy_from_slice(secret16);
+    verify_hmac(&dd_secret, msg, provided)
+}
+
 fn match_bridge_capability(cfg: &AppConfig, host: &str, cap: &str) -> Option<(u8, u16)> {
     let provided = b64u_decode_strict(cap)?;
     if provided.len() != 32 {
@@ -63,11 +73,11 @@ fn match_bridge_capability(cfg: &AppConfig, host: &str, cap: &str) -> Option<(u8
     let msg = format!("tdesktop-web-proxy-bridge-v1\n{host}");
     let msg_bytes = msg.as_bytes();
 
-    if verify_hmac(&cfg.secret_bytes, msg_bytes, &provided) {
+    if verify_bridge_secret(&cfg.secret_bytes, msg_bytes, &provided) {
         return Some((PORT_MODE_BASE, 0));
     }
     for (_, mode, sec, _) in &cfg.profile_secrets {
-        if verify_hmac(sec, msg_bytes, &provided) {
+        if verify_bridge_secret(sec, msg_bytes, &provided) {
             return Some((*mode, 0));
         }
     }
@@ -77,7 +87,7 @@ fn match_bridge_capability(cfg: &AppConfig, host: &str, cap: &str) -> Option<(u8
                 continue;
             }
             if let Some(sec) = crypto::parse_secret(&u.secret_hex) {
-                if verify_hmac(&sec, msg_bytes, &provided) {
+                if verify_bridge_secret(&sec, msg_bytes, &provided) {
                     return Some((USER_MODE, u.slot));
                 }
             }

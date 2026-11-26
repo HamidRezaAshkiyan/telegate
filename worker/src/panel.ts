@@ -1,7 +1,6 @@
 import { connect } from "cloudflare:sockets";
 import {
   Env,
-  ISOLATE_START,
   KV_SETTINGS_KEY,
   KV_USERS_KEY,
   LOG,
@@ -12,6 +11,7 @@ import {
   TELEGRAM_DCS,
   UserEntry,
   VERSION,
+  getIsolateUptimeMs,
   invalidateKvCache
 } from "./config";
 import { TOKEN_KIND_CSRF, bytesToHex, issueToken, verifyToken } from "./crypto";
@@ -354,7 +354,7 @@ export async function serveStatusPage(
     <h1>TeleGate 5-Stage Diagnostics</h1>
     <a class="btn sec" href="/${esc(cfg.adminKey)}">Back to Panel</a>
   </div>
-  <p class="muted">Isolate uptime: ${fmtDuration(Date.now() - ISOLATE_START)} · PoP: <code>${esc(cfMeta.colo || "unknown")}</code> · ${esc(cfMeta.httpProtocol || "HTTP")} · ${esc(cfMeta.tlsVersion || "TLS")} · No client IPs or secrets are stored.</p>
+  <p class="muted">Isolate uptime: ${fmtDuration(getIsolateUptimeMs())} · PoP: <code>${esc(cfMeta.colo || "unknown")}</code> · ${esc(cfMeta.httpProtocol || "HTTP")} · ${esc(cfMeta.tlsVersion || "TLS")} · No client IPs or secrets are stored.</p>
 
   <div class="card">
     <h2>Connection Pipeline</h2>

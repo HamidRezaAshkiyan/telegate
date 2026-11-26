@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { renderBridgeHtml } from "../src/bridge";
+import { buildRuntimeConfig } from "../src/config";
 import {
   TOKEN_KIND_BOOTSTRAP,
   TOKEN_KIND_SESSION,
   add128Into,
   b64uDecodeStrict,
   b64uEncode,
+  concat,
   ctrAt,
   importAes,
   importHmac,
@@ -141,5 +144,34 @@ describe("Security Guards", () => {
     expect(rl.allow("k", 2, 0, 1000)).toBe(false);
     // Refills after 2 seconds at 1/sec
     expect(rl.allow("k", 2, 1, 3000)).toBe(true);
+  });
+
+  it("verifies both raw 16-byte and dd-prefixed 17-byte Telegram bridge HMACs", async () => {
+    const cfg = await buildRuntimeConfig({ ADMIN_KEY: "test-admin-key-123456" });
+    const ctx = new TextEncoder().encode("tdesktop-web-proxy-bridge-v1\ntg.example.com");
+
+    const rawKey = await importHmac(cfg.secretBytes, ["sign"]);
+    const rawMac = new Uint8Array(await crypto.subtle.sign("HMAC", rawKey, ctx));
+    const ddKey = await importHmac(concat(Uint8Array.of(0xdd), cfg.secretBytes), ["sign"]);
+    const ddMac = new Uint8Array(await crypto.subtle.sign("HMAC", ddKey, ctx));
+
+    const verifyAny = async (mac: Uint8Array) => {
+      for (const k of cfg.masterBridgeKeys) {
+        if (await crypto.subtle.verify("HMAC", k, mac, ctx)) return true;
+      }
+      return false;
+    };
+
+    expect(await verifyAny(rawMac)).toBe(true);
+    expect(await verifyAny(ddMac)).toBe(true);
+  });
+
+  it("renders Telegram Desktop + Android compatible bridge HTML", async () => {
+    const cfg = await buildRuntimeConfig({ ADMIN_KEY: "test-admin-key-123456" });
+    const html = renderBridgeHtml(cfg, "boot-token", "https://tg.example.com");
+    expect(html).toContain("tproxy-init");
+    expect(html).toContain("tproxy-android-init");
+    expect(html).toContain("emitData(welcome)");
+    expect(html).toContain("port.start()");
   });
 });

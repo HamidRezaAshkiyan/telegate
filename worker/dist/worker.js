@@ -6,6 +6,8 @@ function renderBridgeHtml(cfg, bootstrapToken, origin) {
 <body><script>
 (()=>{
 'use strict';
+const fragment=(typeof location!=='undefined'&&location.hash)||'';
+const androidNonce=/^#android=([A-Za-z0-9_-]{43})$/.exec(fragment)?.[1]||'';
 try{if(location.search)history.replaceState(null,'',location.pathname+location.hash)}catch(_){}
 const C=${JSON.stringify({
     relayBase,
@@ -25,18 +27,18 @@ const C=${JSON.stringify({
     laneOpenTimeout: cfg.laneOpenTimeoutMs,
     idleTimeout: cfg.idleTimeoutMs
   })};
-const HANDSHAKE=new Uint8Array([0x10,0,0,0,0,0,0,1,1]);
-const WELCOME_0=0x11;
-let port=null,closed=false,sessionToken='',carrier=C.carrier,upSeq=1,downCursor='0';
+const baseOrigin=(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?(location.origin+'/'):C.relayBase;
+let initialized=false,createStarted=false,port=null,closed=false,sessionToken='',carrier=C.carrier,upSeq=1,downCursor='0';
 let muxWs=null,muxConnecting=false,muxFallback=false,pingTimer=0,wsLastRecv=0,reconnects=0;
 let adaptiveWsBatch=C.wsBatch,adaptiveLaneBatch=C.laneBatch,upBatchCap=C.httpsUpBatch;
 let upRunning=false,pollCtrl=null;
-const muxPending=[],upPending=[],lanes=new Map(),closedLanes=new Set(),openStreams=new Set();
+const prePending=[],muxPending=[],upPending=[],lanes=new Map(),closedLanes=new Set(),openStreams=new Set();
 
 const emitStatus=s=>{try{if(port&&!closed)port.postMessage({t:'status',state:s})}catch(_){}};
+const emitTraffic=(up,down)=>{try{if(port&&!closed)port.postMessage({t:'traffic',up,down})}catch(_){}};
 const emitData=buf=>{try{if(port&&!closed)port.postMessage(buf,[buf])}catch(_){}};
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-const absUrl=p=>new URL(p.replace(/^\\//,''),C.relayBase).toString();
+const absUrl=p=>new URL(p.replace(/^\\//,''),baseOrigin).toString();
 const wsUrl=p=>absUrl(p).replace(/^http/i,'ws');
 
 function splitFrames(buf){
@@ -76,21 +78,60 @@ function pingFrame(){
   return b;
 }
 
-async function createSession(){
-  const res=await fetch(absUrl(C.sessionPath),{
-    method:'POST',
-    headers:{Authorization:'Bearer '+C.bootstrap,'Content-Type':'application/octet-stream'},
-    body:HANDSHAKE,
-    cache:'no-store'
-  });
-  if(!res.ok)throw new Error('session '+res.status);
-  const body=new Uint8Array(await res.arrayBuffer());
-  if(body.length<8||body[0]!==WELCOME_0)throw new Error('bad welcome');
-  sessionToken=res.headers.get('x-session-token')||'';
-  downCursor=res.headers.get('x-down-cursor')||'0';
-  const serverCarrier=res.headers.get('x-carrier-mode');
-  if(serverCarrier)carrier=serverCarrier;
-  if(!sessionToken)throw new Error('no token');
+function fail(){
+  if(closed)return;
+  emitStatus('failed');
+  try{if(port)port.postMessage({t:'close'})}catch(_){}
+  closeBridge(true);
+}
+
+function closeBridge(notifyServer){
+  if(closed)return;
+  closed=true;
+  stopHeartbeat();
+  if(pollCtrl)try{pollCtrl.abort()}catch(_){}
+  for(const l of lanes.values()){clearTimeout(l.openTimer);if(l.ws)try{l.ws.close()}catch(_){}}
+  lanes.clear();
+  if(muxWs)try{muxWs.close()}catch(_){}
+  if(notifyServer&&sessionToken){
+    fetch(absUrl(C.sessionPath),{method:'DELETE',headers:{Authorization:'Bearer '+sessionToken},keepalive:true,cache:'no-store'}).catch(()=>{});
+  }
+  try{if(port&&port.close)port.close()}catch(_){}
+}
+
+async function createSession(first){
+  try{
+    emitStatus('connecting');
+    let res=null;
+    for(let a=0;a<4&&!closed;a++){
+      try{
+        res=await fetch(absUrl(C.sessionPath),{
+          method:'POST',
+          headers:{Authorization:'Bearer '+C.bootstrap,'Content-Type':'application/octet-stream'},
+          body:first,
+          cache:'no-store'
+        });
+        if(res.status===200)break;
+        if(res.status===503||res.status===429){await pause(800*(a+1));continue;}
+        throw new Error('session '+res.status);
+      }catch(err){if(a===3)throw err;await pause(400*(a+1));}
+    }
+    if(!res||res.status!==200)throw new Error('session rejected');
+    sessionToken=res.headers.get('x-session-token')||'';
+    downCursor=res.headers.get('x-down-cursor')||'0';
+    const serverCarrier=res.headers.get('x-carrier-mode');
+    if(serverCarrier)carrier=serverCarrier;
+    if(!sessionToken)throw new Error('no token');
+    const welcome=await res.arrayBuffer();
+    if(closed)return;
+    if(carrier==='websocket')await openMux();
+    if(closed)return;
+    // Hand WELCOME back to Telegram client \u2014 required before Telegram opens any streams
+    emitData(welcome);
+    emitStatus('connected');
+    for(const buf of prePending.splice(0))sendFromClient(buf);
+    if(carrier==='https')runHttpsPoll();
+  }catch(_){fail();}
 }
 
 function handleIncoming(raw){
@@ -109,7 +150,10 @@ function handleIncoming(raw){
       hasForward=true;
     }
   }
-  if(hasForward)emitData(ab);
+  if(hasForward){
+    emitTraffic(0,ab.byteLength);
+    emitData(ab);
+  }
 }
 
 function startHeartbeat(){
@@ -125,7 +169,6 @@ function stopHeartbeat(){if(pingTimer){clearInterval(pingTimer);pingTimer=0;}}
 
 function flushMux(){
   if(!muxWs||muxWs.readyState!==1)return;
-  // Adaptive chunk downshift when socket buffer backs up on throttled mobile links
   if(muxWs.bufferedAmount>C.wsHighWater){
     adaptiveWsBatch=Math.max(16384,adaptiveWsBatch>>>1);
     setTimeout(flushMux,35);
@@ -135,6 +178,7 @@ function flushMux(){
     const batch=concatParts(muxPending,adaptiveWsBatch);
     if(!batch)break;
     muxWs.send(batch);
+    emitTraffic(batch.byteLength,0);
   }
   if(muxPending.length)setTimeout(flushMux,25);
   else if(adaptiveWsBatch<C.wsBatch)adaptiveWsBatch=Math.min(C.wsBatch,adaptiveWsBatch+8192);
@@ -149,7 +193,7 @@ async function openMux(){
         const ws=new WebSocket(wsUrl(C.wsPath),'tproxy-v1.'+sessionToken);
         ws.binaryType='arraybuffer';
         const t=setTimeout(()=>{try{ws.close()}catch(_){}reject(new Error('timeout'))},8000);
-        ws.onopen=()=>{clearTimeout(t);muxWs=ws;reconnects=0;startHeartbeat();emitStatus('connected');flushMux();resolve();};
+        ws.onopen=()=>{clearTimeout(t);muxWs=ws;reconnects=0;startHeartbeat();flushMux();resolve();};
         ws.onmessage=e=>handleIncoming(e.data);
         ws.onerror=()=>{clearTimeout(t);reject(new Error('ws error'));};
         ws.onclose=e=>{
@@ -160,7 +204,8 @@ async function openMux(){
               for(const id of openStreams)emitData(closeFrame(id).buffer);
               openStreams.clear();
               muxPending.length=0;
-              setTimeout(()=>openMux(),e.code===1012?50:Math.min(4000,300*(++reconnects)));
+              emitStatus('reconnecting');
+              setTimeout(()=>openMux().then(()=>emitStatus('connected')).catch(()=>{}),e.code===1012?50:Math.min(4000,300*(++reconnects)));
             }
           }
         };
@@ -170,7 +215,7 @@ async function openMux(){
     }catch(_){await pause(300*(attempt+1));}
   }
   muxConnecting=false;
-  if(!closed)emitStatus('error');
+  if(!closed)fail();
 }
 
 function openLane(lane){
@@ -211,6 +256,7 @@ function flushLane(lane){
     const batch=concatParts(lane.pending,adaptiveLaneBatch);
     if(!batch)break;
     lane.ws.send(batch);
+    emitTraffic(batch.byteLength,0);
   }
   if(lane.pending.length)setTimeout(()=>flushLane(lane),25);
   else if(adaptiveLaneBatch<C.laneBatch)adaptiveLaneBatch=Math.min(C.laneBatch,adaptiveLaneBatch+16384);
@@ -246,12 +292,12 @@ async function runHttpsUp(){
           headers:{Authorization:'Bearer '+sessionToken,'Content-Type':'application/octet-stream','X-Up-Seq':String(seq)},
           body:batch,cache:'no-store'
         });
-        if(res.status===204){ok=true;break;}
+        if(res.status===204){ok=true;emitTraffic(batch.byteLength,0);break;}
         if(res.status===503){await pause(1000);continue;}
         break;
       }catch(_){await pause(400*(a+1));}
     }
-    if(!ok){emitStatus('error');break;}
+    if(!ok){fail();break;}
     const dt=Date.now()-t0;
     if(dt>2500)upBatchCap=Math.max(32768,upBatchCap>>>1);
     else if(dt<600&&upBatchCap<C.httpsUpBatch)upBatchCap=Math.min(C.httpsUpBatch,upBatchCap+16384);
@@ -276,7 +322,7 @@ async function runHttpsPoll(){
         const next=res.headers.get('x-down-cursor');
         if(next)downCursor=next;
       }else if(res.status===404){
-        emitStatus('error');return;
+        fail();return;
       }
     }catch(_){if(!closed)await pause(600);}
   }
@@ -298,10 +344,8 @@ function sendFromClient(buf){
     if(muxWs&&muxWs.readyState===1)flushMux();else openMux();
     return;
   }
-  // websocket-lanes
   for(const f of frames){
-    if(f.id===0)continue;
-    if(closedLanes.has(f.id))continue;
+    if(f.id===0||closedLanes.has(f.id))continue;
     let lane=lanes.get(f.id);
     if(!lane){
       if(f.type!==0x01)continue;
@@ -316,30 +360,64 @@ function sendFromClient(buf){
   }
 }
 
-async function boot(){
-  try{
-    await createSession();
-    if(carrier==='https'){emitStatus('connected');runHttpsPoll();}
-    else if(carrier==='websocket'){await openMux();}
-    else{emitStatus('connected');}
-  }catch(_){emitStatus('error');}
+function activatePort(nextPort){
+  initialized=true;
+  port=nextPort;
+  port.onmessage=ev=>{
+    const d=ev.data;
+    if(d instanceof ArrayBuffer){
+      if(!createStarted){createStarted=true;createSession(d);}
+      else if(!sessionToken){prePending.push(d);}
+      else{sendFromClient(d);}
+    }else if(d&&d.t==='close'){
+      closeBridge(true);
+    }
+  };
+  if(port.start)port.start();
+  emitStatus('connecting');
 }
 
+// Telegram Desktop WebView handshake (iframe hosted on http://127.0.0.1:<port>)
 window.addEventListener('message',e=>{
-  if(e.ports&&e.ports[0]&&!port){
-    port=e.ports[0];
-    port.onmessage=ev=>{
-      if(ev.data instanceof ArrayBuffer)sendFromClient(ev.data);
-      else if(ev.data&&ev.data.t==='close'){closed=true;try{muxWs&&muxWs.close()}catch(_){}}
-    };
-    boot();
-  }
+  if(initialized||e.source!==parent||!e.data||typeof e.data!=='object')return;
+  if(e.data.t!=='tproxy-init'||e.data.v!==1||!e.ports||e.ports.length!==1)return;
+  try{
+    const src=new URL(e.origin);
+    if(src.protocol!=='http:'||src.hostname!=='127.0.0.1'||!src.port)return;
+  }catch(_){return;}
+  activatePort(e.ports[0]);
 });
-if(globalThis.TelegramWebProxy&&typeof globalThis.TelegramWebProxy.postMessage==='function'){
-  port=globalThis.TelegramWebProxy;
-  globalThis.onTelegramWebProxyMessage=ab=>sendFromClient(ab);
-  boot();
+
+// Telegram Android WebView handshake (#android=<nonce> + TelegramWebProxy)
+const androidBridge=globalThis.TelegramWebProxy;
+if(!initialized&&androidNonce&&androidBridge&&typeof androidBridge.postMessage==='function'){
+  const androidPort={
+    onmessage:null,
+    start(){},
+    close(){androidBridge.onmessage=null;},
+    postMessage(val){
+      if(val instanceof ArrayBuffer){
+        const frames=splitFrames(val);
+        if(frames.length){
+          for(const f of frames)androidBridge.postMessage(f.raw.slice().buffer);
+        }else{
+          androidBridge.postMessage(val);
+        }
+      }else{
+        androidBridge.postMessage(JSON.stringify(val));
+      }
+    }
+  };
+  androidBridge.onmessage=ev=>{
+    let d=ev.data;
+    if(typeof d==='string'){try{d=JSON.parse(d)}catch(_){return}}
+    if(androidPort.onmessage)androidPort.onmessage({data:d});
+  };
+  activatePort(androidPort);
+  androidBridge.postMessage(JSON.stringify({t:'tproxy-android-init',v:1,nonce:androidNonce}));
 }
+
+window.addEventListener('pagehide',()=>closeBridge(true),{once:true});
 })();
 <\/script></body></html>`;
 }
@@ -569,7 +647,12 @@ var VERSION = "1.0.0", PORT_MODE_BASE = 10, PROFILE_MODE_BASE = 20, USER_MODE = 
     ipv4: ["91.105.192.110"],
     ipv6: []
   }
-}, ISOLATE_START = Date.now(), STATS = {
+}, isolateStart = 0;
+function getIsolateUptimeMs() {
+  let now = Date.now();
+  return isolateStart === 0 && (isolateStart = now), Math.max(0, now - isolateStart);
+}
+var STATS = {
   requests: 0,
   decoyServed: 0,
   bridgeOk: 0,
@@ -654,7 +737,10 @@ async function buildRuntimeConfig(env, forceRefresh = !1) {
 ${adminKey}`))).subarray(0, 16));
   let secretHex = bytesToHex(secretBytes), tokenRaw = await sha256(te2.encode(`telegate-token-key-v1
 ${secretHex}
-${adminKey}`)), tokenKey = await importHmac(tokenRaw, ["sign", "verify"]), masterBridgeKey = await importHmac(secretBytes, ["verify"]), profileSecrets = {};
+${adminKey}`)), tokenKey = await importHmac(tokenRaw, ["sign", "verify"]), makeBridgeKeys = async (raw16) => [
+    await importHmac(raw16, ["verify"]),
+    await importHmac(concat(Uint8Array.of(221), raw16), ["verify"])
+  ], masterBridgeKeys = await makeBridgeKeys(secretBytes), profileSecrets = {};
   for (let prof of OPERATOR_PROFILES) {
     let bytes = (await sha256(te2.encode(`telegate-profile-secret-v1
 ${secretHex}
@@ -662,7 +748,7 @@ ${prof.id}`))).subarray(0, 16);
     profileSecrets[prof.id] = {
       bytes,
       hex: bytesToHex(bytes),
-      key: await importHmac(bytes, ["verify"])
+      keys: await makeBridgeKeys(bytes)
     };
   }
   let userKeys = /* @__PURE__ */ new Map();
@@ -671,7 +757,7 @@ ${prof.id}`))).subarray(0, 16);
     let bytes = hexToBytes(entry.secretHex);
     userKeys.set(entry.slot, {
       bytes,
-      key: await importHmac(bytes, ["verify"]),
+      keys: await makeBridgeKeys(bytes),
       entry
     });
   }
@@ -681,7 +767,7 @@ ${prof.id}`))).subarray(0, 16);
     secretBytes,
     secretHex,
     tokenKey,
-    masterBridgeKey,
+    masterBridgeKeys,
     profileSecrets,
     users,
     userKeys,
@@ -1793,7 +1879,7 @@ async function serveStatusPage(cfg, host, wantsProbe, cfMeta) {
     <h1>TeleGate 5-Stage Diagnostics</h1>
     <a class="btn sec" href="/${esc(cfg.adminKey)}">Back to Panel</a>
   </div>
-  <p class="muted">Isolate uptime: ${fmtDuration(Date.now() - ISOLATE_START)} \xB7 PoP: <code>${esc(cfMeta.colo || "unknown")}</code> \xB7 ${esc(cfMeta.httpProtocol || "HTTP")} \xB7 ${esc(cfMeta.tlsVersion || "TLS")} \xB7 No client IPs or secrets are stored.</p>
+  <p class="muted">Isolate uptime: ${fmtDuration(getIsolateUptimeMs())} \xB7 PoP: <code>${esc(cfMeta.colo || "unknown")}</code> \xB7 ${esc(cfMeta.httpProtocol || "HTTP")} \xB7 ${esc(cfMeta.tlsVersion || "TLS")} \xB7 No client IPs or secrets are stored.</p>
 
   <div class="card">
     <h2>Connection Pipeline</h2>
@@ -2086,16 +2172,21 @@ async function matchBridgeCapability(cfg, host, capability) {
   if (!provided || provided.length !== 32) return null;
   let ctx = te3.encode(`tdesktop-web-proxy-bridge-v1
 ${host}`);
-  if (await crypto.subtle.verify("HMAC", cfg.masterBridgeKey, provided, ctx))
-    return { mode: PORT_MODE_BASE, userSlot: 0 };
+  for (let key of cfg.masterBridgeKeys)
+    if (await crypto.subtle.verify("HMAC", key, provided, ctx))
+      return { mode: PORT_MODE_BASE, userSlot: 0 };
   for (let prof of OPERATOR_PROFILES) {
     let entry = cfg.profileSecrets[prof.id];
-    if (entry && await crypto.subtle.verify("HMAC", entry.key, provided, ctx))
-      return { mode: prof.mode, userSlot: 0 };
+    if (entry) {
+      for (let key of entry.keys)
+        if (await crypto.subtle.verify("HMAC", key, provided, ctx))
+          return { mode: prof.mode, userSlot: 0 };
+    }
   }
   for (let [slot, user] of cfg.userKeys.entries())
-    if (await crypto.subtle.verify("HMAC", user.key, provided, ctx))
-      return { mode: USER_MODE, userSlot: slot };
+    for (let key of user.keys)
+      if (await crypto.subtle.verify("HMAC", key, provided, ctx))
+        return { mode: USER_MODE, userSlot: slot };
   return null;
 }
 function resolveSecret(cfg, mode, userSlot) {
@@ -2214,7 +2305,7 @@ async function handleHttpsCarrier(request, env, cfg, direction, host) {
   ) : notFound();
 }
 async function route(request, env) {
-  STATS.requests++;
+  getIsolateUptimeMs(), STATS.requests++;
   let url = new URL(request.url), host = url.hostname.toLowerCase(), adminKey = (env.ADMIN_KEY || "").trim();
   if (adminKey.length < 16)
     return serveSetupPage(host);

@@ -1,4 +1,4 @@
-import { bytesToHex, hexToBytes, importHmac, parseSecret, sha256 } from "./crypto";
+import { bytesToHex, concat, hexToBytes, importHmac, parseSecret, sha256 } from "./crypto";
 
 export const VERSION = "1.0.0";
 export const PORT_MODE_BASE = 10;
@@ -205,10 +205,10 @@ export interface RuntimeConfig {
   secretBytes: Uint8Array;
   secretHex: string;
   tokenKey: CryptoKey;
-  masterBridgeKey: CryptoKey;
-  profileSecrets: Record<string, { bytes: Uint8Array; hex: string; key: CryptoKey }>;
+  masterBridgeKeys: CryptoKey[];
+  profileSecrets: Record<string, { bytes: Uint8Array; hex: string; keys: CryptoKey[] }>;
   users: UserEntry[];
-  userKeys: Map<number, { bytes: Uint8Array; key: CryptoKey; entry: UserEntry }>;
+  userKeys: Map<number, { bytes: Uint8Array; keys: CryptoKey[]; entry: UserEntry }>;
   extraHosts: string[];
   allowedHosts: string[];
   decoyUrl: string;
@@ -252,7 +252,13 @@ export interface RuntimeConfig {
   httpsDownDataCap: number;
 }
 
-export const ISOLATE_START = Date.now();
+// Lazily initialized on first request (Cloudflare Workers freezes Date.now() to 0 at module top-level)
+let isolateStart = 0;
+export function getIsolateUptimeMs(): number {
+  const now = Date.now();
+  if (isolateStart === 0) isolateStart = now;
+  return Math.max(0, now - isolateStart);
+}
 export const STATS = {
   requests: 0,
   decoyServed: 0,
@@ -390,7 +396,13 @@ export async function buildRuntimeConfig(env: Env, forceRefresh = false): Promis
 
   const tokenRaw = await sha256(te.encode(`telegate-token-key-v1\n${secretHex}\n${adminKey}`));
   const tokenKey = await importHmac(tokenRaw, ["sign", "verify"]);
-  const masterBridgeKey = await importHmac(secretBytes, ["verify"]);
+  // Telegram WEB Proxy clients sign ?bridge= with either the raw 16-byte secret
+  // OR the 17-byte dd-prefixed secret (when link uses secret=dd<32hex>).
+  const makeBridgeKeys = async (raw16: Uint8Array): Promise<CryptoKey[]> => [
+    await importHmac(raw16, ["verify"]),
+    await importHmac(concat(Uint8Array.of(0xdd), raw16), ["verify"])
+  ];
+  const masterBridgeKeys = await makeBridgeKeys(secretBytes);
 
   const profileSecrets: RuntimeConfig["profileSecrets"] = {};
   for (const prof of OPERATOR_PROFILES) {
@@ -399,7 +411,7 @@ export async function buildRuntimeConfig(env: Env, forceRefresh = false): Promis
     profileSecrets[prof.id] = {
       bytes,
       hex: bytesToHex(bytes),
-      key: await importHmac(bytes, ["verify"])
+      keys: await makeBridgeKeys(bytes)
     };
   }
 
@@ -409,7 +421,7 @@ export async function buildRuntimeConfig(env: Env, forceRefresh = false): Promis
     const bytes = hexToBytes(entry.secretHex);
     userKeys.set(entry.slot, {
       bytes,
-      key: await importHmac(bytes, ["verify"]),
+      keys: await makeBridgeKeys(bytes),
       entry
     });
   }
@@ -441,7 +453,7 @@ export async function buildRuntimeConfig(env: Env, forceRefresh = false): Promis
     secretBytes,
     secretHex,
     tokenKey,
-    masterBridgeKey,
+    masterBridgeKeys,
     profileSecrets,
     users,
     userKeys,
