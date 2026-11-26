@@ -1,0 +1,6 @@
+# Replace tg.yourdomain.com with your actual domain
+tg.yourdomain.com {
+    reverse_proxy telegate:8080 {
+        flush_interval -1
+    }
+}

@@ -1,0 +1,34 @@
+services:
+  telegate:
+    build: .
+    image: telegate-vps:latest
+    restart: unless-stopped
+    environment:
+      - LISTEN_ADDR=0.0.0.0:8080
+      - ADMIN_KEY=${ADMIN_KEY:?Set ADMIN_KEY (16+ chars) in .env}
+      - SECRET=${SECRET:-}
+      - PUBLIC_HOST=${PUBLIC_HOST:-}
+      - DECOY_URL=${DECOY_URL:-}
+      - CARRIER=${CARRIER:-websocket-lanes}
+      - DATA_DIR=/data
+    volumes:
+      - telegate_data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  # Optional: automatic HTTPS via Caddy (uncomment and set your domain in Caddyfile)
+  # caddy:
+  #   image: caddy:2-alpine
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  #     - caddy_data:/data
+  #     - caddy_config:/config
+
+volumes:
+  telegate_data:
+  # caddy_data:
+  # caddy_config:

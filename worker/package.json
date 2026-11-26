@@ -1,0 +1,21 @@
+{
+  "name": "telegate-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TeleGate — Modular high-performance Telegram WEB Proxy for Cloudflare Workers",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --target=es2022 --external:cloudflare:sockets --outfile=dist/worker.js --minify-syntax",
+    "build:min": "esbuild src/index.ts --bundle --format=esm --target=es2022 --external:cloudflare:sockets --outfile=dist/worker.js --minify",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250401.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

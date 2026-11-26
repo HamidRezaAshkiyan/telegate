@@ -1,0 +1,20 @@
+name = "telegate"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Set ADMIN_KEY as a secret:
+#   npx wrangler secret put ADMIN_KEY
+#
+# Optional: attach a free KV namespace for live panel settings & per-user revocation:
+# [[kv_namespaces]]
+# binding = "SETTINGS_KV"
+# id = "YOUR_KV_NAMESPACE_ID"
+#
+# Optional: enable SQLite Durable Object for true HTTPS long-polling & WS Hibernation:
+# [[durable_objects.bindings]]
+# name = "PROXY_DO"
+# class_name = "ProxySessionDO"
+#
+# [[migrations]]
+# tag = "v1"
+# new_sqlite_classes = ["ProxySessionDO"]

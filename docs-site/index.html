@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TeleGate — Dual-World Telegram WEB Proxy (Cloudflare Workers &amp; Rust VPS)</title>
+  <meta name="description" content="Next-generation Telegram WEB Proxy (tg://webproxy) built for both Cloudflare Workers Free (TypeScript) and self-hosted VPS (Rust).">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <nav class="nav wrap" aria-label="Primary">
+      <a class="brand" href="#top">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>TeleGate</span>
+        <span class="pill">v1.0.0</span>
+      </a>
+      <div class="nav-links">
+        <a href="#improvements">Improvements</a>
+        <a href="#compare">Comparison</a>
+        <a href="#deploy">Deploy</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#credits">Credits</a>
+        <a class="btn btn-sm" href="https://github.com/HamidRezaAshkiyan/telegate" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero wrap">
+      <p class="eyebrow">Telegram WEB Proxy · <code>tg://webproxy</code></p>
+      <h1>One Protocol. <span class="gradient-text">Both Worlds.</span></h1>
+      <p class="lead">
+        A fast, modular, auditable Telegram WEB Proxy built for both <strong>Cloudflare Workers Free</strong> (TypeScript → single 94 KB file) and <strong>Self-Hosted VPS</strong> (Rust + hardware AES-NI).
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#deploy">Deploy in 2 Minutes</a>
+        <a class="btn btn-secondary" href="https://github.com/HamidRezaAshkiyan/telegate" target="_blank" rel="noopener">View Source on GitHub</a>
+      </div>
+      <div class="stats-strip">
+        <div class="stat">
+          <strong>94 KB</strong>
+          <span>Single-file CF Worker</span>
+        </div>
+        <div class="stat">
+          <strong>~10 MB</strong>
+          <span>Rust VPS RAM footprint</span>
+        </div>
+        <div class="stat">
+          <strong>0 Crypto</strong>
+          <span>Downlink CPU (Fast Mode)</span>
+        </div>
+        <div class="stat">
+          <strong>IPv4 + IPv6</strong>
+          <span>Happy Eyeballs DC failover</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="improvements" class="section wrap">
+      <h2>Key Engineering Improvements</h2>
+      <p class="section-sub">Re-architected from the ground up to solve real-world latency, mobile upload throttling, fingerprinting, and multi-user management.</p>
+      <div class="feature-grid">
+        <article class="card">
+          <h3>Dual-World Runtimes</h3>
+          <p><strong>TypeScript</strong> for Cloudflare Workers (native V8 + BoringSSL WebCrypto, zero WASM copy tax) and <strong>Rust</strong> for VPS (Tokio + hardware AES-256-CTR, unlimited streams, native RAM HTTPS polling).</p>
+        </article>
+        <article class="card">
+          <h3>Happy Eyeballs + IPv6</h3>
+          <p>Staggered parallel DC dialing launches a backup IP/IPv6 or port (<code>443 → 80 → 5222</code>) after 250–280 ms and immediately closes the loser, cutting worst-case connect latency under 500 ms.</p>
+        </article>
+        <article class="card">
+          <h3>Hot-Path Optimization</h3>
+          <p>O(1) <code>RingQueue</code>, reusable 16-byte AES-CTR counter buffers, and <strong>256 KiB coalesced <code>WINDOW</code> credit grants</strong> eliminate per-write WebSocket frame spam.</p>
+        </article>
+        <article class="card">
+          <h3>Per-User Revocable Links</h3>
+          <p>Issue independent named links for friends and family (backed by free <code>SETTINGS_KV</code> on Workers or JSON on VPS). Revoke any leaked link without disrupting everyone else.</p>
+        </article>
+        <article class="card">
+          <h3>Non-Fingerprintable Decoy</h3>
+          <p>Generates a hostname-seeded, rotating decoy website so every deployment has a distinct HTML structure and hash — plus an SSRF-guarded <code>DECOY_URL</code> reverse proxy.</p>
+        </article>
+        <article class="card">
+          <h3>100% Auditable &amp; Rate-Limited</h3>
+          <p>Modular source with automated unit tests, token-bucket rate limiting on admin and session endpoints, zero client IP storage, and zero obfuscated code.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="compare" class="section wrap">
+      <h2>TeleGate vs. ProxyGosha</h2>
+      <p class="section-sub">Built with deep respect for <a href="https://github.com/amirmarandidev/ProxyGosha" target="_blank" rel="noopener">ProxyGosha</a>, addressing its structural and performance bottlenecks.</p>
+
+      <div tabindex="0" role="region" aria-labelledby="compare-caption" class="table-wrapper">
+        <table class="compare-table">
+          <caption id="compare-caption" class="sr-only">Feature comparison between ProxyGosha and TeleGate</caption>
+          <thead>
+            <tr>
+              <th scope="col">Capability</th>
+              <th scope="col">ProxyGosha (v1.5.1)</th>
+              <th scope="col">TeleGate CF Worker (TS)</th>
+              <th scope="col">TeleGate VPS (Rust)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Codebase</th>
+              <td>4,499-line single-file JS (231 KB)</td>
+              <td>Modular TS + tests → 94 KB bundle</td>
+              <td>Modular Rust + tests (~6 MB binary)</td>
+            </tr>
+            <tr>
+              <th scope="row">DC Failover</th>
+              <td>Sequential IPv4 (2.2s/fail)</td>
+              <td>Happy Eyeballs + IPv4/IPv6</td>
+              <td>Happy Eyeballs + IPv4/IPv6</td>
+            </tr>
+            <tr>
+              <th scope="row">WINDOW Grants</th>
+              <td>1 frame per uplink write</td>
+              <td>Coalesced (256 KiB threshold)</td>
+              <td>Coalesced (256 KiB threshold)</td>
+            </tr>
+            <tr>
+              <th scope="row">HTTPS Polling</th>
+              <td>Requires Durable Object</td>
+              <td>Optional SQLite <code>PROXY_DO</code></td>
+              <td>Native in-memory (zero config)</td>
+            </tr>
+            <tr>
+              <th scope="row">Per-User Revocation</th>
+              <td>Shared secret only</td>
+              <td>Per-user links via free KV</td>
+              <td>Per-user links via local JSON</td>
+            </tr>
+            <tr>
+              <th scope="row">Decoy Camouflage</th>
+              <td>Static identical storefront</td>
+              <td>Hostname-seeded dynamic decoy</td>
+              <td>Hostname-seeded dynamic decoy</td>
+            </tr>
+            <tr>
+              <th scope="row">Concurrency Limits</th>
+              <td>6 sockets / 50 subreqs / 10ms CPU</td>
+              <td>CF Free tier limits apply</td>
+              <td>Unlimited (hardware AES-NI)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="deploy" class="section wrap">
+      <h2>Minimal Deploy Tutorial</h2>
+      <p class="section-sub">Pick the world that fits your setup — both run the exact same Telegram <code>tg://webproxy</code> protocol.</p>
+
+      <div class="tabs" data-tabs>
+        <div class="tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Deployment target">
+          <button type="button" role="tab" id="tab-cf" aria-selected="true" focusgroupstart>Cloudflare Workers (Free)</button>
+          <button type="button" role="tab" id="tab-vps" aria-selected="false">Rust VPS (Docker / Binary)</button>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="tab-cf" tabindex="0">
+          <div class="panel-inner">
+            <ol class="steps">
+              <li>
+                <strong>Create a Worker:</strong> Open <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Cloudflare Dashboard</a> → <em>Workers &amp; Pages</em> → <em>Create Worker</em> → <em>Deploy</em>.
+              </li>
+              <li>
+                <strong>Paste the Single-File Bundle:</strong> Click <em>Edit code</em>, paste <a href="https://raw.githubusercontent.com/HamidRezaAshkiyan/telegate/main/worker/dist/worker.js" target="_blank" rel="noopener"><code>worker/dist/worker.js</code></a> (94 KB), and click <em>Deploy</em>.
+              </li>
+              <li>
+                <strong>Set <code>ADMIN_KEY</code>:</strong> Go to <em>Settings → Variables and Secrets → Add</em>, set <code>ADMIN_KEY</code> to any 16+ character password, and click <em>Deploy</em>.
+              </li>
+              <li>
+                <strong>Attach a Custom Domain:</strong> Go to <em>Settings → Domains &amp; Routes → Custom Domain</em> and add e.g. <code>tg.yourdomain.com</code>.
+              </li>
+              <li>
+                <strong>Connect:</strong> Open <code>https://tg.yourdomain.com/YOUR_ADMIN_KEY</code> and tap <em>Connect in Telegram</em>.
+              </li>
+            </ol>
+            <div class="code-box">
+              <div class="code-head">
+                <span>Or deploy via Wrangler CLI</span>
+                <button type="button" class="copy-btn" data-copy="cd worker && npm ci && npx wrangler secret put ADMIN_KEY && npx wrangler deploy">Copy</button>
+              </div>
+              <pre><code>cd worker &amp;&amp; npm ci &amp;&amp; npx wrangler secret put ADMIN_KEY &amp;&amp; npx wrangler deploy</code></pre>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="tab-vps" hidden="until-found">
+          <div class="panel-inner">
+            <ol class="steps">
+              <li>
+                <strong>Clone &amp; Launch:</strong> Run the included script (generates a random <code>ADMIN_KEY</code> and starts the Rust Docker container on <code>127.0.0.1:8080</code>).
+              </li>
+              <li>
+                <strong>Enable HTTPS:</strong> Copy <code>vps/Caddyfile.example</code> to <code>vps/Caddyfile</code>, set your domain, and uncomment the <code>caddy</code> service in <code>vps/docker-compose.yml</code> (or front with Nginx / Cloudflare CDN).
+              </li>
+              <li>
+                <strong>Connect:</strong> Open <code>https://tg.yourdomain.com/YOUR_ADMIN_KEY</code> to grab your <code>tg://webproxy</code> link or create per-user revocable links.
+              </li>
+            </ol>
+            <div class="code-box">
+              <div class="code-head">
+                <span>macOS / Linux</span>
+                <button type="button" class="copy-btn" data-copy="git clone https://github.com/HamidRezaAshkiyan/telegate.git && cd telegate && ./scripts/deploy-vps.sh">Copy</button>
+              </div>
+              <pre><code>git clone https://github.com/HamidRezaAshkiyan/telegate.git &amp;&amp; cd telegate &amp;&amp; ./scripts/deploy-vps.sh</code></pre>
+            </div>
+            <div class="code-box">
+              <div class="code-head">
+                <span>Windows (PowerShell 7)</span>
+                <button type="button" class="copy-btn" data-copy="git clone https://github.com/HamidRezaAshkiyan/telegate.git; Set-Location telegate; ./scripts/deploy-vps.ps1">Copy</button>
+              </div>
+              <pre><code>git clone https://github.com/HamidRezaAshkiyan/telegate.git; Set-Location telegate; ./scripts/deploy-vps.ps1</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section wrap">
+      <h2>Architecture at a Glance</h2>
+      <div class="arch-box">
+        <pre><code>Telegram Client (Embedded WebView → HTTPS / WSS :443)
+        │
+        ▼
+┌───────────────────────────────────────────────────────────┐
+│  TeleGate Edge (Cloudflare Worker TS  OR  Rust VPS)       │
+│  ├─ Active-Probing Guard (Hostname-Seeded Dynamic Decoy)  │
+│  ├─ Token-Bucket Rate Limiter + Constant-Time Auth        │
+│  ├─ Bridge &amp; Session HMAC-SHA256 Handshake                │
+│  ├─ Carriers: WS Lanes · WS Mux · HTTPS Long-Polling      │
+│  ├─ Fast Mode Obfuscated2 (~0 CPU Downlink Passthrough)   │
+│  ├─ Coalesced WINDOW Grants (256 KiB) + O(1) RingQueue    │
+│  └─ Happy Eyeballs Staggered Dialer (IPv4 + IPv6)         │
+└───────────────────────────────────────────────────────────┘
+        │  TCP Failover (443 → 80 → 5222)
+        ▼
+Official Telegram Data Centers (DC1–DC5, DC203)</code></pre>
+      </div>
+      <p class="section-sub" style="margin-top:12px">
+        Read the full technical specification in <a href="https://github.com/HamidRezaAshkiyan/telegate/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">docs/ARCHITECTURE.md</a> and <a href="https://github.com/HamidRezaAshkiyan/telegate/blob/main/docs/SECURITY.md" target="_blank" rel="noopener">docs/SECURITY.md</a>.
+      </p>
+    </section>
+
+    <section id="credits" class="section wrap">
+      <div class="credit-card">
+        <h2>Credits &amp; Attribution</h2>
+        <p>
+          TeleGate is inspired by and builds upon the pioneering work of
+          <strong><a href="https://github.com/amirmarandidev/ProxyGosha" target="_blank" rel="noopener">ProxyGosha</a></strong>
+          by <strong><a href="https://github.com/amirmarandidev" target="_blank" rel="noopener">Amir Marandi (@amirmarandidev)</a></strong>
+          (MIT License), which brought zero-cost Telegram WEB proxies, Fast Mode downlink passthrough, operator profiles, and 5-stage diagnostics to the community.
+        </p>
+        <p>
+          TeleGate is open-source under the MIT License. Please support and star the original ProxyGosha repository as well!
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer wrap">
+    <span>TeleGate · MIT License</span>
+    <span>
+      <a href="https://github.com/HamidRezaAshkiyan/telegate" target="_blank" rel="noopener">GitHub</a> ·
+      <a href="https://github.com/amirmarandidev/ProxyGosha" target="_blank" rel="noopener">Original ProxyGosha</a>
+    </span>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# Node / Worker
+worker/node_modules/
+worker/.wrangler/
+worker/coverage/
+
+# Rust / VPS
+vps/target/
+vps/.env
+vps/telegate_users.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
